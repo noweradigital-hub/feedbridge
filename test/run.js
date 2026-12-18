@@ -569,7 +569,7 @@ await t('rembg: požiadavky idú po jednej, posiela sa model a po výpadku sa op
 });
 
 console.log('Cenový badge');
-const { resolveBadge, renderBadge, contrast, normalizeElements, layoutBoxes } = await import('../src/badge.js');
+const { resolveBadge, renderBadge, contrast, normalizeElements, layoutBoxes, blockBoxes } = await import('../src/badge.js');
 const { normalizeCampaigns, normalizeOverrides, resolveCampaign, bratislavaDay, hasBoundary } = await import('../src/campaigns.js');
 const { resolvePricing } = await import('../src/feed/rules.js');
 const { layoutText } = await import('../src/text.js');
@@ -662,6 +662,29 @@ await t('Layout 1-3: cena, zľava a akcia v ľubovoľnom rohu; predvolené nemen
     const bx = layoutBoxes(spec, 400, 400);
     for (const b of bx) assert.ok(b.x >= 0 && b.y >= 0 && b.x + b.w <= 400 && b.y + b.h <= 400, `${preset} ${pp}/${dp}/${cp}: ${b.key} mimo plátna`);
     for (let i = 0; i < bx.length; i++) for (let j = i + 1; j < bx.length; j++) assert.ok(!hit(bx[i], bx[j]), `${preset} ${pp}/${dp}/${cp}: ${bx[i].key} prekrýva ${bx[j].key}`);
+  }
+});
+await t('karta a pás: štítok akcie samostatne v rohu, mimo karty/pásu; bez neho sa spec nemení', async () => {
+  const it = { price: '45.90 EUR', sale_price: '34.42 EUR' };
+  const camp = { name: 'Zimný výpredaj', color: '#1f1f1f' };
+  const inside = resolveBadge(it, { enabled: true, preset: 'card' }, {}, Date.now(), { campaign: camp });
+  assert.equal(inside.label, 'Zimný výpredaj');
+  assert.ok(!('tag' in inside));
+  const sep = resolveBadge(it, { enabled: true, preset: 'card', labelMode: 'separate' }, {}, Date.now(), { campaign: camp });
+  assert.equal(sep.label, '');
+  assert.equal(sep.tag.position, 'top-left', 'auto pri karte dole = hore');
+  assert.equal(resolveBadge(it, { enabled: true, preset: 'card', labelMode: 'separate', labelPosition: 'top-right' }, {}, Date.now(), { campaign: camp, tagPosition: 'bottom-right' }).tag.position, 'bottom-right', 'profil prebíja');
+  // bez ceny: pri akcii ostane štítok, pevný štítok bez akcie nie
+  assert.equal(resolveBadge(it, { enabled: true, preset: 'card', labelMode: 'separate' }, {}, Date.now(), { campaign: camp, hidePrices: true }).now, null);
+  assert.equal(resolveBadge({ price: '45.90 EUR' }, { enabled: true, preset: 'card', labelMode: 'separate', label: 'Novinka' }, {}), null);
+  const hit = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+  const long = { price: '129990.00 CZK', sale_price: '99990.00 CZK' };
+  for (const item of [it, long]) for (const preset of ['card', 'strip']) for (const position of ['top-left', 'top-center', 'bottom-right', 'bottom-center']) for (const labelPosition of ['auto', 'top-left', 'top-right', 'bottom-left', 'bottom-right']) {
+    const spec = resolveBadge(item, { enabled: true, preset, position, labelMode: 'separate', labelPosition, scale: 1.3 }, {}, Date.now(), { campaign: camp });
+    await sharp(renderBadge(spec, 400, 400)).png().toBuffer();
+    const [block, tag] = blockBoxes(spec, 400, 400);
+    assert.ok(tag.x >= 0 && tag.y >= 0 && tag.x + tag.w <= 400 && tag.y + tag.h <= 400, `${preset} ${position}/${labelPosition}: štítok mimo plátna`);
+    assert.ok(!hit(block, tag), `${preset} ${position}/${labelPosition}: štítok prekrýva cenu`);
   }
 });
 await t('pôvodná fotka + badge: obrázok vznikne len pre zľavnené, zmena ceny = nový súbor', async () => {

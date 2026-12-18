@@ -125,6 +125,9 @@ export const BADGE_DEFAULTS = {
   referenceField: 'price',
   minDiscount: 1, // % - pod touto zľavou sa badge nezobrazí
   showWithoutSale: false, // produkty bez zľavy: badge len s aktuálnou cenou
+  // card/strip: štítok akcie (alebo pevný štítok) v karte s cenou, alebo samostatne v zvolenom rohu
+  labelMode: 'inside', // inside | separate
+  labelPosition: 'auto', // auto | rohy (TAG_POSITIONS); auto = vľavo hore, pri karte hore vľavo dole
   when: [],
 };
 
@@ -208,8 +211,26 @@ export function resolveBadge(item, badgeCfg, brandCfg, at = Date.now(), ctx = {}
     };
   }
 
-  if (!hasPrice || ctx.hidePrices) return null; // pôvodné presety sú cenové: bez ceny (alebo so skrytými cenami) sa nekreslia
   const surface = colorOf(b.surface, brand) || brand.primary;
+  const labelText = String(campaign?.name || b.label || '').trim().slice(0, 40); // akcia produktu má prednosť pred pevným štítkom
+  const pos = String(b.position || 'bottom-left');
+  const blockPos = preset === 'strip' ? (pos.startsWith('top') ? 'top' : 'bottom')
+    : `${pos.startsWith('top') ? 'top' : 'bottom'}-${pos.endsWith('right') ? 'right' : pos.endsWith('center') ? 'center' : 'left'}`;
+  // samostatný štítok: farba akcie (ako štítok v Layout 1), pevný štítok bez akcie má podklad karty
+  let tag = null;
+  if (b.labelMode === 'separate' && labelText) {
+    const bg = campaign && isHex(campaign.color) ? campaign.color.toLowerCase() : surface;
+    const fg = campaign && isHex(campaign.textColor) ? campaign.textColor.toLowerCase() : onColor(bg);
+    const chosen = TAG_POSITIONS.includes(ctx.tagPosition) && ctx.tagPosition !== 'auto' ? ctx.tagPosition
+      : TAG_POSITIONS.includes(b.labelPosition) && b.labelPosition !== 'auto' ? b.labelPosition
+        : blockPos.startsWith('top') ? 'bottom-left' : 'top-left';
+    tag = { text: labelText, bg, fg, position: chosen };
+  }
+  if (!hasPrice || ctx.hidePrices) {
+    // pôvodné presety sú cenové: bez ceny (alebo so skrytými cenami) sa nekreslia, ostane len samostatný štítok
+    // (len pri akcii; pevný štítok typu „Novinka“ patrí k cene, inak by ho dostal celý katalóg)
+    return tag && campaign ? { v: BADGE_VERSION, preset, position: blockPos, scale, font: brand.font, now: null, tag, notes } : null;
+  }
   let text = colorOf(b.text, brand) || onColor(surface);
   if (contrast(text, surface) < 4.5) { text = onColor(surface); notes.push('Farba textu bola na podklade zle čitateľná, použila sa kontrastná.'); }
   let highlight = colorOf(b.highlight, brand) || text;
@@ -217,19 +238,18 @@ export function resolveBadge(item, badgeCfg, brandCfg, at = Date.now(), ctx = {}
   // štítok zľavy: akcent značky, ak sa od podkladu dá odlíšiť, inak inverzia textu
   const chipBg = contrast(brand.accent, surface) >= 1.8 ? brand.accent : text;
 
-  const pos = String(b.position || 'bottom-left');
   return {
     v: BADGE_VERSION,
     preset,
-    position: preset === 'strip' ? (pos.startsWith('top') ? 'top' : 'bottom')
-      : `${pos.startsWith('top') ? 'top' : 'bottom'}-${pos.endsWith('right') ? 'right' : pos.endsWith('center') ? 'center' : 'left'}`,
+    position: blockPos,
     scale,
     font: brand.font,
     surface, text, highlight, chipBg, chipFg: onColor(chipBg),
     now: money(current),
     old: onSale ? money(ref) : null,
     discount: onSale && b.showDiscount ? `−${pct} %` : null,
-    label: String(campaign?.name || b.label || '').trim().slice(0, 40), // akcia produktu má prednosť pred pevným štítkom
+    label: tag ? '' : labelText,
+    ...(tag ? { tag } : {}), // bez samostatného štítku ostáva spec (a kľúč cache) ako predtým
     notes,
   };
 }
@@ -527,6 +547,53 @@ function layout(spec, W, H) {
   return { svg: out, defs, boxes };
 }
 
+/**
+ * Samostatný štítok akcie pri karte a páse: v zvolenom rohu fotky. Keď by zasahoval do karty
+ * alebo pásu, posunie sa vedľa nich (nad, resp. pod ne) a ostane na zvolenej strane.
+ */
+function separateTag(spec, W, H, avoid) {
+  const t = spec.tag;
+  const k0 = W / 1080;
+  let k = k0 * spec.scale;
+  const inset = 48 * k0;
+  const build = (kk) => {
+    const run = textRun(t.text.toLocaleUpperCase('sk'), 34 * kk, spec.font, 800, 0.05);
+    const padX = 26 * kk, padY = 24 * kk;
+    return { run, padX, padY, w: run.width + 2 * padX, h: 34 * kk + 2 * padY, r: 16 * kk, kk };
+  };
+  let T = build(k);
+  if (T.w > W - 2 * inset) T = build(k * (W - 2 * inset) / T.w); // dlhý názov: zmenší sa, nepretečie
+  const isTop = t.position.startsWith('top');
+  const x = t.position.endsWith('right') ? W - inset - T.w : inset;
+  let y = isTop ? inset : (avoid?.footer ? avoid.y : H) - inset - T.h;
+  const gap = 16 * k0;
+  if (avoid && x < avoid.x + avoid.w && avoid.x < x + T.w && y < avoid.y + avoid.h && avoid.y < y + T.h) {
+    y = isTop ? avoid.y + avoid.h + gap : avoid.y - gap - T.h;
+  }
+  const box = { key: 'tag', x, y, w: T.w, h: T.h };
+  const svg = `<rect x="${esc(x)}" y="${esc(y)}" width="${esc(T.w)}" height="${esc(T.h)}" rx="${esc(T.r)}" fill="${t.bg}"/>`
+    + T.run.path(x + T.padX, y + T.padY + 34 * T.kk, t.fg);
+  return { svg, box };
+}
+
+/** Obdĺžnik karty alebo pásu (čo sa nesmie prekryť štítkom). */
+function blockRect(spec, W, H) {
+  if (!spec.now) return null;
+  if (spec.preset === 'strip') {
+    const barH = stripHeight(spec, W);
+    return { x: 0, y: spec.position === 'top' ? 0 : H - barH, w: W, h: barH, footer: spec.position !== 'top' };
+  }
+  return cardRect(spec, W, H);
+}
+
+/** Obdĺžniky karty/pásu a samostatného štítku (pre testy prekryvu). */
+export function blockBoxes(spec, W, H) {
+  const block = blockRect(spec, W, H);
+  const out = block ? [{ key: 'block', ...block }] : [];
+  if (spec.tag) out.push(separateTag(spec, W, H, block).box);
+  return out;
+}
+
 /** Obdĺžniky prvkov Layoutu 1-3 na plátne W×H (cena, zľava, akcia), pre kontrolu prekryvu. */
 export const layoutBoxes = (spec, W, H) => (isLayout(spec.preset) ? layout(spec, W, H).boxes : []);
 
@@ -535,9 +602,10 @@ export function renderBadge(spec, W, H) {
   let svg, defs = '';
   if (isLayout(spec.preset)) ({ svg, defs } = layout(spec, W, H));
   else {
-    const r = spec.preset === 'strip' ? strip(spec, W, H) : card(spec, W, H);
+    const r = !spec.now ? { svg: '', blur: 0 } : spec.preset === 'strip' ? strip(spec, W, H) : card(spec, W, H);
     svg = r.svg;
     if (r.blur) defs = `<filter id="bs" x="-20%" y="-30%" width="140%" height="170%"><feGaussianBlur stdDeviation="${esc(r.blur)}"/></filter>`;
+    if (spec.tag) svg += separateTag(spec, W, H, blockRect(spec, W, H)).svg;
   }
   return Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${defs ? `<defs>${defs}</defs>` : ''}${svg}</svg>`);
 }

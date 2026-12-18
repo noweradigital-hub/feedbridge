@@ -490,7 +490,7 @@ async function originalCanvas(photoBuf, s, reserve = { top: 0, bottom: 0 }) {
 async function composeOriginal(photoBuf, s, badge) {
   const { w: size, h: height } = canvasOf(s);
   if (!badge) return jpeg(sharp(await originalCanvas(photoBuf, s)), s);
-  const strip = badge.preset === 'strip';
+  const strip = badge.preset === 'strip' && !!badge.now; // len samostatný štítok: bez pásu
   const h = strip ? stripHeight(badge, size) : 0;
   const canvas = await originalCanvas(photoBuf, s, strip ? { top: badge.position === 'top' ? h : 0, bottom: badge.position === 'top' ? 0 : h } : undefined);
   return jpeg(sharp(canvas).composite([{ input: renderBadge(badge, size, height), left: 0, top: 0 }]), s, true);
