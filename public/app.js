@@ -10,6 +10,19 @@ const OPS = { eq: 'sa rovná', neq: 'nerovná sa', contains: 'obsahuje', ncontai
 
 const CHANNELS = { meta: 'Meta', google: 'Google', chatgpt: 'ChatGPT' };
 const TAG_POSITIONS = { auto: 'Automaticky (vľavo hore, bez cien vľavo dole)', 'top-left': 'Vľavo hore', 'top-right': 'Vpravo hore', 'bottom-left': 'Vľavo dole', 'bottom-right': 'Vpravo dole' };
+const CORNERS = { 'top-left': 'Vľavo hore', 'top-right': 'Vpravo hore', 'bottom-left': 'Vľavo dole', 'bottom-right': 'Vpravo dole' };
+/** Umiestnenie prvku v tabuľke prvkov šablóny (Layout 1–3). Viac prvkov v jednom rohu sa poskladá pod seba. */
+function positionCell(key, el, preset, onChange) {
+  const auto = {
+    price: preset === 'layout-1' ? 'Automaticky (vľavo dole)' : 'Automaticky (vpravo dole)',
+    discount: 'Automaticky (vpravo hore)',
+    campaign: 'Automaticky (vľavo hore, bez cien vľavo dole)',
+  }[key];
+  if (key === 'old') return h('span', { class: 'muted' }, 's novou cenou');
+  if (key === 'campaign' && preset !== 'layout-1') return h('span', { class: 'muted' }, 'v páse dole');
+  return h('select', { onchange: (e) => { el.position = e.target.value; onChange(); } },
+    Object.entries({ auto, ...CORNERS }).map(([v, t]) => h('option', { value: v, selected: (el.position || 'auto') === v }, t)));
+}
 const LAYOUT_NAMES = { 'layout-1': 'Layout 1', 'layout-2': 'Layout 2', 'layout-3': 'Layout 3' };
 
 const RULE_TYPES = {
@@ -547,8 +560,9 @@ function tabImages() {
         selectInput('Centy', b, 'decimals', { always: 'Vždy (23,00 €)', auto: 'Vynechať pri celých cenách (23 €)' }, live),
         textInput('Najmenšia zľava v %, od ktorej sa ukáže', b, 'minDiscount', { type: 'number', onchange: live }),
         checkInput('Cena aj pri produktoch bez zľavy', b, 'showWithoutSale', live)),
+      layoutPreset ? null : h('p', { class: 'muted', style: 'margin-top:12px' }, 'V tejto šablóne sa cena, zľava a štítok posúvajú spolu ako jeden blok. Každý prvok zvlášť (cena, zľava, akcia do ľubovoľného rohu) umiestniš v šablóne Layout 1–3.'),
       layoutPreset ? h('div', {},
-        h('p', { class: 'muted', style: 'margin-top:12px' }, 'Prvky šablóny. Farby vychádzajú z návrhu; „Hlavná farba značky“ sa mení spolu so značkou hore. Farbu štítku akcie a prechodu určuje akcia (záložka Akcie).'),
+        h('p', { class: 'muted', style: 'margin-top:12px' }, 'Prvky šablóny. Farby vychádzajú z návrhu; „Hlavná farba značky“ sa mení spolu so značkou hore. Farbu štítku akcie a prechodu určuje akcia (záložka Akcie). Keď dáš viac prvkov do jedného rohu, uložia sa pod seba.'),
         h('table', { class: 'elements' },
           h('thead', {}, h('tr', {}, ['Prvok', 'Zobraziť', 'Podklad', 'Text', 'Umiestnenie'].map((t) => h('th', {}, t)))),
           h('tbody', {}, [['price', 'Nová cena'], ['old', 'Pôvodná cena (prečiarknutá)'], ['discount', 'Zľava v %'], ['campaign', 'Akcia (štítok alebo názov)']].map(([key, label]) => {
@@ -558,10 +572,7 @@ function tabImages() {
               h('td', {}, h('input', { type: 'checkbox', checked: el.show !== false, onchange: (e) => { el.show = e.target.checked; markDirty(); live(); } })),
               h('td', {}, 'bg' in el ? colorToken('', el, 'bg', { allowAuto: false }) : h('span', { class: 'muted' }, 'podľa akcie')),
               h('td', {}, 'text' in el ? colorToken('', el, 'text') : h('span', { class: 'muted' }, 'podľa akcie')),
-              h('td', {}, key === 'campaign' && b.preset === 'layout-1'
-                ? h('select', { onchange: (e) => { el.position = e.target.value; markDirty(); live(); } },
-                  Object.entries(TAG_POSITIONS).map(([v, t]) => h('option', { value: v, selected: (el.position || 'auto') === v }, t)))
-                : null));
+              h('td', {}, positionCell(key, el, b.preset, () => { markDirty(); live(); })));
           })))) : null,
       h('details', {},
         h('summary', {}, 'Pokročilé: z ktorého poľa je prečiarknutá cena a pre ktoré produkty'),

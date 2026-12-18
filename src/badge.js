@@ -86,12 +86,15 @@ function formatAmount(amount, trim) {
 
 /** Prvky layoutov 1-3: či sa kreslia a akú majú farbu podkladu a textu (odkaz na značku alebo hex). */
 export const ELEMENT_DEFAULTS = {
-  price: { show: true, bg: 'primary', text: 'white' }, // nová cena
+  price: { show: true, bg: 'primary', text: 'white', position: 'auto' }, // nová cena (pôvodná ide vždy s ňou, nad ňu)
   old: { show: true, bg: 'primary-dark', text: 'white' }, // pôvodná cena, prečiarknutá
-  discount: { show: true, bg: '#f03636', text: 'white' }, // pilulka so zľavou
+  discount: { show: true, bg: '#f03636', text: 'white', position: 'auto' }, // pilulka so zľavou
   campaign: { show: true, position: 'auto' }, // štítok alebo názov akcie; farbu určuje akcia
 };
-/** Umiestnenie štítku akcie (Layout 1). auto = vľavo hore, bez cien vľavo dole (ako návrh). */
+/**
+ * Umiestnenie prvku v rohu obrázka. auto = ako návrh: ceny dole na strane layoutu, zľava vpravo hore,
+ * štítok akcie (Layout 1) vľavo hore, bez cien vľavo dole. Prvky v jednom rohu sa skladajú od okraja.
+ */
 export const TAG_POSITIONS = ['auto', 'top-left', 'top-right', 'bottom-left', 'bottom-right'];
 export function normalizeElements(el) {
   const out = {};
@@ -183,6 +186,9 @@ export function resolveBadge(item, badgeCfg, brandCfg, at = Date.now(), ctx = {}
     return {
       v: LAYOUT_VERSION,
       preset,
+      // 'auto' sa do špecifikácie (= kľúča cache) nedáva: obrázky s predvoleným rozložením sa neprerábajú
+      ...(showPrice && el.price.position !== 'auto' ? { pricePos: el.price.position } : {}),
+      ...(showPill && el.discount.position !== 'auto' ? { pillPos: el.discount.position } : {}),
       scale,
       font: brand.font,
       now: showPrice ? money(current) : null,
@@ -432,17 +438,56 @@ function layout(spec, W, H) {
   const upper = (t) => t.toLocaleUpperCase('sk');
   let out = '';
   let defs = '';
+  const boxes = []; // obdĺžniky nakreslených prvkov (pre testy prekryvu)
 
-  // zľava vpravo hore
   const pill = spec.pill ? textBox(spec.pill, { size: 95.5 * k, weight: 700, padX: 54 * k, padY: 15 * k, radius: 999, font, bg: spec.pillStyle.bg, fg: spec.pillStyle.fg }) : null;
-
-  // ceny: pôvodná nad novou, zarovnané podľa layoutu
   const now = spec.now ? textBox(moneyText(spec.now), { size: 110.4 * k, weight: 700, padX: 30 * k, padY: 20 * k, radius: 20 * k, font, bg: spec.price.bg, fg: spec.price.fg }) : null;
   // pôvodná cena je oproti návrhu o stupeň väčšia a tučnejšia: na malej dlaždici by 63 px Regular nebolo čitateľné
   const old = spec.old ? textBox(moneyText(spec.old), { size: 70 * k, weight: 600, padX: 20 * k, padY: 10 * k, radius: 20 * k, font, bg: spec.oldStyle.bg, fg: spec.oldStyle.fg, strike: true }) : null;
-  const stackW = Math.max(now?.w || 0, old?.w || 0);
-  const nowY = H - 59 * u - (now?.h || 0);
-  const stackX = (box) => (L.prices === 'left' ? insetL : W - insetR - box.w);
+
+  // Prvky v rohoch. Poradie od okraja: hore zľava, ceny, akcia; dole ceny, zľava, akcia.
+  const xOf = (pos, w) => (pos.endsWith('right') ? W - insetR - w : insetL);
+  const items = [];
+  if (pill) items.push({ key: 'pill', pos: spec.pillPos || 'top-right', w: pill.w, h: pill.h, gap: 30 * u, draw: (pos, y) => pill.draw(xOf(pos, pill.w), y) });
+  if (now) {
+    const oldGap = 22 * u;
+    items.push({
+      key: 'price', pos: spec.pricePos || (L.prices === 'left' ? 'bottom-left' : 'bottom-right'),
+      w: Math.max(now.w, old?.w || 0), h: now.h + (old ? old.h + oldGap : 0), gap: 40 * u,
+      draw: (pos, y) => (old ? old.draw(xOf(pos, old.w), y) : '') + now.draw(xOf(pos, now.w), old ? y + old.h + oldGap : y), // pôvodná nad novou
+    });
+  }
+  const pricesAtBottom = items.some((i) => i.key === 'price' && i.pos.startsWith('bottom'));
+  const bottom = (pricesAtBottom || L.backdrop ? 59 : 39) * u; // dole lícujú spodné hrany s novou cenou; v páse/paneli nesadnú na jeho okraj
+  const order = (pos) => (pos.startsWith('top') ? ['pill', 'price', 'campaign'] : ['price', 'pill', 'campaign']);
+  const inCorner = (pos) => items.filter((i) => i.pos === pos).sort((a, b) => order(pos).indexOf(a.key) - order(pos).indexOf(b.key));
+  const opposite = (pos) => pos.replace(/left|right/, (m) => (m === 'left' ? 'right' : 'left'));
+  // miesto, ktoré v rovnakom rade zaberá protiľahlý roh (štítok akcie sa mu vyhne)
+  const reserved = (pos) => Math.max(0, ...items.filter((i) => i.pos === pos).map((i) => i.w + i.gap));
+  // Protiľahlé rohy v jednom rade sa nezmestia vedľa seba (dlhá cena + zľava): roh bez cien
+  // ustúpi dovnútra, nad/pod cenový blok, a ostane na zvolenej strane. Štítok akcie sa zmestí cez reserved().
+  const start = {};
+  for (const row of ['top', 'bottom']) {
+    const side = (sd) => items.filter((i) => i.pos === `${row}-${sd}`);
+    const [l, r] = [side('left'), side('right')];
+    const maxW = (list) => Math.max(0, ...list.map((i) => i.w));
+    if (!l.length || !r.length || maxW(l) + maxW(r) + 40 * u <= W - insetL - insetR) continue;
+    const [priced, other] = l.some((i) => i.key === 'price') ? [l, r] : [r, l];
+    start[other[0].pos] = priced.reduce((a, i) => a + i.h + 24 * u, 0);
+  }
+  const placeAll = () => {
+    let svg = '';
+    for (const pos of TAG_POSITIONS.slice(1)) {
+      let offset = start[pos] || 0;
+      for (const it of inCorner(pos)) {
+        const y = pos.startsWith('top') ? top + offset : H - bottom - offset - it.h;
+        svg += it.draw(pos, y);
+        boxes.push({ key: it.key, x: xOf(pos, it.w), y, w: it.w, h: it.h });
+        offset += it.h + 24 * u;
+      }
+    }
+    return svg;
+  };
 
   const c = spec.campaign;
   if (c && L.backdrop) {
@@ -457,38 +502,33 @@ function layout(spec, W, H) {
     out += panel
       ? `<path d="M${esc(x)} ${esc(y)}H${esc(x + w)}V${esc(y + h - r)}a${esc(r)} ${esc(r)} 0 0 1 ${esc(-r)} ${esc(r)}H${esc(x + r)}a${esc(r)} ${esc(r)} 0 0 1 ${esc(-r)} ${esc(-r)}Z" fill="url(#${id})"/>`
       : `<rect x="0" y="${esc(y)}" width="${W}" height="${esc(h)}" fill="url(#${id})"/>`;
-    const textX = (panel ? 24 + 72 : 80) * u;
-    const maxWidth = W - insetR - stackW - (stackW ? 40 * u : 0) - textX;
-    const t = fittedText(upper(c.name), { size: 87.7 * k, weight: 700, font, maxWidth });
-    if (t) out += `<path d="${t.run.d(textX, H - 100 * u)}" fill="${c.fg}"/>`;
+    // názov akcie v páse dole, medzi tým, čo je v dolných rohoch
+    // roh, ktorý ustúpil nad ceny, už v rade s názvom nie je
+    const res = (pos) => (start[pos] ? 0 : reserved(pos));
+    const leftRes = res('bottom-left');
+    const textX = Math.max((panel ? 24 + 72 : 80) * u, leftRes ? insetL + leftRes : 0);
+    const t = fittedText(upper(c.name), { size: 87.7 * k, weight: 700, font, maxWidth: W - insetR - res('bottom-right') - textX });
+    if (t) {
+      out += `<path d="${t.run.d(textX, H - 100 * u)}" fill="${c.fg}"/>`;
+      boxes.push({ key: 'campaign', x: textX, y: H - 100 * u - t.size, w: t.run.width, h: t.size });
+    }
   } else if (c) {
-    // štítok akcie: predvolene vľavo hore; keď nie sú ceny, sadne si na ich miesto vľavo dole (4. rám návrhu).
-    // Zvolené umiestnenie sa vyhne zľave (vpravo hore) aj cenám (vľavo dole): štítok si sadne pod/nad ne.
+    // štítok akcie: predvolene vľavo hore; keď nie sú ceny, sadne si na ich miesto vľavo dole (4. rám návrhu)
     const pos = c.position || (now ? 'top-left' : 'bottom-left');
-    const isTop = pos.startsWith('top'), isRight = pos.endsWith('right');
     const padX = 42 * k;
-    const free = W - insetL - insetR - 2 * padX;
-    const sameSideAsPrices = (L.prices === 'left') === !isRight;
-    const abovePrices = !isTop && now && sameSideAsPrices; // dole na strane cien: štítok nad ne
-    const besidePrices = !isTop && now && !sameSideAsPrices ? stackW + 40 * u : 0; // dole na druhej strane: vedľa cien
-    const besidePill = isTop && pill && !isRight ? pill.w + 30 * u : 0;
-    const t = fittedText(upper(c.name), { size: 63.4 * k, weight: 700, font, maxWidth: free - besidePill - besidePrices });
+    const free = W - insetL - insetR - 2 * padX - reserved(opposite(pos));
+    const t = fittedText(upper(c.name), { size: 63.4 * k, weight: 700, font, maxWidth: free });
     if (t) {
       const tag = textBox(t.text, { size: t.size, weight: 700, padX, padY: 0, height: 146 * k, radius: 30 * k, font, bg: c.bg, fg: c.fg });
-      const x = isRight ? W - insetR - tag.w : insetL;
-      let y = isTop ? top : H - 39 * u - tag.h;
-      if (isTop && isRight && pill) y = top + pill.h + 24 * u; // pod zľavu
-      if (abovePrices) y = (old ? nowY - 22 * u - old.h : nowY) - 24 * u - tag.h;
-      else if (!isTop && now) y = nowY + now.h - tag.h; // vedľa cien: rovnaká spodná hrana ako nová cena
-      out += tag.draw(x, y);
+      items.push({ key: 'campaign', pos, w: tag.w, h: tag.h, gap: 0, draw: (p, y) => tag.draw(xOf(p, tag.w), y) });
     }
   }
-
-  if (pill) out += pill.draw(W - insetR - pill.w, top);
-  if (now) out += now.draw(stackX(now), nowY);
-  if (old) out += old.draw(stackX(old), (now ? nowY : H - 59 * u) - 22 * u - old.h);
-  return { svg: out, defs };
+  out += placeAll();
+  return { svg: out, defs, boxes };
 }
+
+/** Obdĺžniky prvkov Layoutu 1-3 na plátne W×H (cena, zľava, akcia), pre kontrolu prekryvu. */
+export const layoutBoxes = (spec, W, H) => (isLayout(spec.preset) ? layout(spec, W, H).boxes : []);
 
 /** SVG vrstva s badge pre plátno W×H. */
 export function renderBadge(spec, W, H) {

@@ -569,7 +569,7 @@ await t('rembg: požiadavky idú po jednej, posiela sa model a po výpadku sa op
 });
 
 console.log('Cenový badge');
-const { resolveBadge, renderBadge, contrast } = await import('../src/badge.js');
+const { resolveBadge, renderBadge, contrast, normalizeElements, layoutBoxes } = await import('../src/badge.js');
 const { normalizeCampaigns, normalizeOverrides, resolveCampaign, bratislavaDay, hasBoundary } = await import('../src/campaigns.js');
 const { resolvePricing } = await import('../src/feed/rules.js');
 const { layoutText } = await import('../src/text.js');
@@ -640,6 +640,28 @@ await t('badge sa zmestí do plátna aj pri dlhej cene a pri každej pozícii', 
     assert.equal(info.width, 600);
     // okrajový stĺpec musí pri karte ostať prázdny (nič nepretieklo za okraj)
     if (preset === 'card') for (let y = 0; y < 600; y++) assert.ok(data[y * 600] < 30 && data[y * 600 + 599] < 30, `${position} pretiekol`);
+  }
+});
+await t('Layout 1-3: cena, zľava a akcia v ľubovoľnom rohu; predvolené nemení kľúč cache; prvky sa neprekrývajú', async () => {
+  const it = { price: '288.00 EUR', sale_price: '219.00 EUR' };
+  const camp = { name: 'Vianoce', color: '#000000' };
+  const base = resolveBadge(it, { enabled: true, preset: 'layout-1' }, {}, Date.now(), { campaign: camp });
+  assert.ok(!('pricePos' in base) && !('pillPos' in base), 'auto sa do kľúča cache nedáva');
+  const moved = resolveBadge(it, { enabled: true, preset: 'layout-1', elements: { price: { position: 'top-right' }, discount: { position: 'bottom-left' } } }, {}, Date.now(), { campaign: camp });
+  assert.equal(moved.pricePos, 'top-right');
+  assert.equal(moved.pillPos, 'bottom-left');
+  assert.equal(normalizeElements({ price: { position: 'stred' } }).price.position, 'auto', 'neznáma pozícia = auto');
+  const corners = ['top-left', 'top-right', 'bottom-left', 'bottom-right'];
+  const hit = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+  const long = { price: '129990.00 CZK', sale_price: '99990.00 CZK' }; // dlhá cena: protiľahlé rohy sa nezmestia vedľa seba
+  for (const [item, scale] of [[it, 1], [long, 1.3]]) for (const preset of ['layout-1', 'layout-2', 'layout-3']) for (const pp of corners) for (const dp of corners) for (const cp of corners) {
+    const el = { price: { position: pp }, discount: { position: dp }, campaign: { position: cp } };
+    const spec = resolveBadge(item, { enabled: true, preset, scale, elements: el }, {}, Date.now(), { campaign: camp });
+    const svg = renderBadge(spec, 400, 400);
+    await sharp(svg).png().toBuffer();
+    const bx = layoutBoxes(spec, 400, 400);
+    for (const b of bx) assert.ok(b.x >= 0 && b.y >= 0 && b.x + b.w <= 400 && b.y + b.h <= 400, `${preset} ${pp}/${dp}/${cp}: ${b.key} mimo plátna`);
+    for (let i = 0; i < bx.length; i++) for (let j = i + 1; j < bx.length; j++) assert.ok(!hit(bx[i], bx[j]), `${preset} ${pp}/${dp}/${cp}: ${bx[i].key} prekrýva ${bx[j].key}`);
   }
 });
 await t('pôvodná fotka + badge: obrázok vznikne len pre zľavnené, zmena ceny = nový súbor', async () => {
